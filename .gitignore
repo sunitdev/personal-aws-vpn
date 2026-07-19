@@ -1,0 +1,9 @@
+.env
+!.env.example
+.state/
+node_modules/
+.pnpm-store/
+cdk.out/
+coverage/
+dist/
+.superpowers/
