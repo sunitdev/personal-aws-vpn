@@ -50,6 +50,9 @@ const trustedPrivilegedExecutableDirectories = new Set([
   '/usr/bin',
   '/bin',
 ]);
+const privilegedWireGuardPath = Array.from(
+  trustedPrivilegedExecutableDirectories,
+).join(':');
 
 function isErrno(error: unknown, code: string): boolean {
   return (
@@ -248,6 +251,8 @@ export class MacLocalSystemAdapter {
       args: [
         '-n',
         '--',
+        '/usr/bin/env',
+        `PATH=${privilegedWireGuardPath}`,
         await this.resolveExecutable('wg-quick'),
         'up',
         profilePath,
@@ -272,6 +277,8 @@ export class MacLocalSystemAdapter {
       args: [
         '-n',
         '--',
+        '/usr/bin/env',
+        `PATH=${privilegedWireGuardPath}`,
         await this.resolveExecutable('wg-quick'),
         'down',
         profilePath,

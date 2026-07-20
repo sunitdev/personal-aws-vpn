@@ -1,5 +1,6 @@
 import { isIP } from 'node:net';
 
+import { CDK_STACK_ID } from './cdk-stack.js';
 import type { VpnConfig } from './config.js';
 import type {
   AwsCallerIdentity as LifecycleCallerIdentity,
@@ -37,6 +38,7 @@ export interface SetupWorkflowDependencies {
   startAndWait(instanceId: string): Promise<Ec2InstanceDetails>;
   stopAndWait(instanceId: string): Promise<Ec2InstanceDetails>;
   waitUntilReady(instanceId: string): Promise<void>;
+  waitUntilServerReady(instanceId: string): Promise<void>;
   synchronizePeer(input: SynchronizePeerInput): Promise<void>;
   getServerPublicKey(instanceId: string): Promise<string>;
   writeProfile(input: WriteProfileInput): Promise<{ path: string }>;
@@ -84,6 +86,7 @@ export interface ResetKeysWorkflowDependencies {
   getStackOutputs(stackName: string): Promise<VpnStackOutputs>;
   startAndWait(instanceId: string): Promise<Ec2InstanceDetails>;
   waitUntilReady(instanceId: string): Promise<void>;
+  waitUntilServerReady(instanceId: string): Promise<void>;
   synchronizePeer(input: SynchronizePeerInput): Promise<void>;
   getServerPublicKey(instanceId: string): Promise<string>;
   writeProfile(input: WriteProfileInput): Promise<{ path: string }>;
@@ -164,7 +167,7 @@ export async function setupVpn(
     await dependencies.runCdk({
       args: [
         'deploy',
-        config.stackName,
+        CDK_STACK_ID,
         '--app',
         'node --import tsx bin/app.ts',
         '--require-approval',
@@ -181,6 +184,8 @@ export async function setupVpn(
     const running = await dependencies.startAndWait(instanceId);
     const publicIpv4 = requireRunningPublicIpv4(running, 'setup');
     await dependencies.waitUntilReady(instanceId);
+    dependencies.warn(`Waiting for WireGuard bootstrap on ${instanceId}`);
+    await dependencies.waitUntilServerReady(instanceId);
     await dependencies.synchronizePeer({
       instanceId,
       clientPublicKey: clientKeys.publicKey,
@@ -233,6 +238,8 @@ export async function startVpn(
   const running = await dependencies.startAndWait(outputs.instanceId);
   const publicIpv4 = requireRunningPublicIpv4(running, 'start completion');
   await dependencies.waitUntilReady(outputs.instanceId);
+  dependencies.warn(`Waiting for WireGuard bootstrap on ${outputs.instanceId}`);
+  await dependencies.waitUntilServerReady(outputs.instanceId);
   return { instanceId: outputs.instanceId, publicIpv4 };
 }
 
@@ -257,6 +264,8 @@ export async function profileVpn(
   const instance = await dependencies.describeInstance(outputs.instanceId);
   const publicIpv4 = requireRunningPublicIpv4(instance, 'profile refresh');
   await dependencies.waitUntilReady(outputs.instanceId);
+  dependencies.warn(`Waiting for WireGuard bootstrap on ${outputs.instanceId}`);
+  await dependencies.waitUntilServerReady(outputs.instanceId);
   const serverPublicKey = await dependencies.getServerPublicKey(
     outputs.instanceId,
   );
@@ -306,7 +315,7 @@ export async function teardownVpn(
   await dependencies.runCdk({
     args: [
       'destroy',
-      config.stackName,
+      CDK_STACK_ID,
       '--app',
       'node --import tsx bin/app.ts',
       '--force',
@@ -328,6 +337,8 @@ export async function resetKeysVpn(
   const running = await dependencies.startAndWait(outputs.instanceId);
   const publicIpv4 = requireRunningPublicIpv4(running, 'key rotation');
   await dependencies.waitUntilReady(outputs.instanceId);
+  dependencies.warn(`Waiting for WireGuard bootstrap on ${outputs.instanceId}`);
+  await dependencies.waitUntilServerReady(outputs.instanceId);
 
   let serverPeerUpdated = false;
   try {

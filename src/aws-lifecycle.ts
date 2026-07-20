@@ -121,6 +121,24 @@ function timeoutError(timeoutMs: number, operation: string): Error {
   return new Error(`Timed out after ${timeoutMs}ms ${operation}`);
 }
 
+function errorRecord(error: unknown): Record<string, unknown> | undefined {
+  return typeof error === 'object' && error !== null
+    ? (error as Record<string, unknown>)
+    : undefined;
+}
+
+function isCloudFormationStackNotFound(
+  error: unknown,
+  stackName: string,
+): boolean {
+  const record = errorRecord(error);
+  const message = error instanceof Error ? error.message : undefined;
+  return (
+    record?.name === 'ValidationError' &&
+    message === `Stack with id ${stackName} does not exist`
+  );
+}
+
 async function sendWithinDeadline(
   client: AwsCommandClient,
   command: object,
@@ -196,14 +214,24 @@ export class AwsCloudFormationAdapter {
 
   public async getStackOutputs(stackName: string): Promise<VpnStackOutputs> {
     validateNonEmpty('stackName', stackName);
-    const response = (await sendWithinDeadline(
-      this.client,
-      new DescribeStacksCommand({ StackName: stackName }),
-      this.clock,
-      this.clock.now() + this.requestTimeoutMs,
-      this.requestTimeoutMs,
-      `requesting CloudFormation stack ${stackName}`,
-    )) as DescribeStacksResponse;
+    let response: DescribeStacksResponse;
+    try {
+      response = (await sendWithinDeadline(
+        this.client,
+        new DescribeStacksCommand({ StackName: stackName }),
+        this.clock,
+        this.clock.now() + this.requestTimeoutMs,
+        this.requestTimeoutMs,
+        `requesting CloudFormation stack ${stackName}`,
+      )) as DescribeStacksResponse;
+    } catch (error) {
+      if (isCloudFormationStackNotFound(error, stackName)) {
+        throw new Error(
+          `CloudFormation stack ${stackName} was not found; run make setup first or check AWS_REGION, AWS_PROFILE, and VPN_STACK_NAME`,
+        );
+      }
+      throw error;
+    }
     const stacks = response.Stacks ?? [];
     if (stacks.length === 0) {
       throw new Error(`CloudFormation stack ${stackName} was not found`);
@@ -649,6 +677,45 @@ export class AwsSsmAdapter {
     return key;
   }
 
+  public async waitUntilServerReady(instanceId: string): Promise<void> {
+    validateNonEmpty('instanceId', instanceId);
+    const timeoutSeconds = Math.max(
+      30,
+      Math.ceil(this.readinessPolicy.timeoutMs / 1_000),
+    );
+    await this.runShellCommand(
+      instanceId,
+      [
+        'set -eu',
+        `deadline=$((SECONDS + ${timeoutSeconds}))`,
+        'while [ "$SECONDS" -lt "$deadline" ]; do',
+        '  if [ -s /etc/wireguard/server.pub ] && [ -s /etc/wireguard/wg0.conf ]; then',
+        '    exit 0',
+        '  fi',
+        '  if command -v cloud-init >/dev/null 2>&1; then',
+        '    cloud_status="$(cloud-init status 2>/dev/null || true)"',
+        '    case "$cloud_status" in',
+        '      *"status: error"*)',
+        '        cloud-init status --long >&2 || true',
+        '        exit 1',
+        '        ;;',
+        '      *"status: done"*)',
+        '        echo "WireGuard bootstrap files are missing even though cloud-init is done; run make teardown, then make setup to recreate the instance" >&2',
+        '        cloud-init status --long >&2 || true',
+        '        exit 1',
+        '        ;;',
+        '    esac',
+        '  fi',
+        '  sleep 5',
+        'done',
+        'echo "Timed out waiting for WireGuard server bootstrap files under /etc/wireguard" >&2',
+        'cloud-init status --long >&2 || true',
+        'exit 1',
+      ],
+      this.readinessPolicy,
+    );
+  }
+
   public async synchronizePeer(input: SynchronizePeerInput): Promise<void> {
     validateNonEmpty('instanceId', input.instanceId);
     validateWireGuardKey('clientPublicKey', input.clientPublicKey);
@@ -714,9 +781,10 @@ END {
   private async runShellCommand(
     instanceId: string,
     commands: string[],
+    policy: PollPolicy = this.commandPolicy,
   ): Promise<string> {
     validateNonEmpty('instanceId', instanceId);
-    const deadline = this.clock.now() + this.commandPolicy.timeoutMs;
+    const deadline = this.clock.now() + policy.timeoutMs;
     const sendResponse = (await sendWithinDeadline(
       this.client,
       new SendCommandCommand({
@@ -725,12 +793,12 @@ END {
         Parameters: { commands },
         TimeoutSeconds: Math.max(
           30,
-          Math.ceil(this.commandPolicy.timeoutMs / 1_000),
+          Math.ceil(policy.timeoutMs / 1_000),
         ),
       }),
       this.clock,
       deadline,
-      this.commandPolicy.timeoutMs,
+      policy.timeoutMs,
       `waiting for SSM command on ${instanceId}`,
     )) as SendCommandResponse;
     const commandId = outputString(
@@ -738,20 +806,21 @@ END {
       'command ID',
       'AWS SSM SendCommand',
     );
-    return this.waitForCommand(instanceId, commandId, deadline);
+    return this.waitForCommand(instanceId, commandId, deadline, policy);
   }
 
   private async waitForCommand(
     instanceId: string,
     commandId: string,
     deadline: number,
+    policy: PollPolicy,
   ): Promise<string> {
-    let delay = this.commandPolicy.initialDelayMs;
+    let delay = policy.initialDelayMs;
     let isInitialRequest = true;
     while (true) {
       if (!isInitialRequest && this.clock.now() >= deadline) {
         throw new Error(
-          `Timed out after ${this.commandPolicy.timeoutMs}ms waiting for SSM command ${commandId}`,
+          `Timed out after ${policy.timeoutMs}ms waiting for SSM command ${commandId}`,
         );
       }
       let response: CommandInvocationResponse;
@@ -764,7 +833,7 @@ END {
           }),
           this.clock,
           deadline,
-          this.commandPolicy.timeoutMs,
+          policy.timeoutMs,
           `waiting for SSM command ${commandId}`,
         )) as CommandInvocationResponse;
       } catch (error) {
@@ -794,11 +863,11 @@ END {
       }
       if (this.clock.now() >= deadline) {
         throw new Error(
-          `Timed out after ${this.commandPolicy.timeoutMs}ms waiting for SSM command ${commandId}`,
+          `Timed out after ${policy.timeoutMs}ms waiting for SSM command ${commandId}`,
         );
       }
       await sleepUntilNextPoll(this.clock, deadline, delay);
-      delay = nextDelay(delay, this.commandPolicy);
+      delay = nextDelay(delay, policy);
     }
   }
 }

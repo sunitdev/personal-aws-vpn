@@ -11,6 +11,7 @@ import {
 } from 'aws-cdk-lib';
 
 import type { VpnConfig } from './config.js';
+import { CDK_STACK_ID } from './cdk-stack.js';
 import { renderServerUserData } from './server-user-data.js';
 
 export interface CdkApp {
@@ -68,7 +69,7 @@ export function createCdkApp(
   clientPublicKey: string,
 ): CdkApp {
   const app = new App();
-  const stack = new Stack(app, 'PersonalAwsVpn', {
+  const stack = new Stack(app, CDK_STACK_ID, {
     env: { region: config.awsRegion },
     stackName: config.stackName,
     tags: { Project: 'personal-aws-vpn' },

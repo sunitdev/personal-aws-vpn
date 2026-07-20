@@ -228,6 +228,21 @@ describe('AWS lifecycle adapters', () => {
     ).rejects.toThrow(entry.message);
   });
 
+  test('adds first-run guidance when CloudFormation reports the stack is missing', async () => {
+    const client = fakeClient(() => {
+      throw Object.assign(
+        new Error('Stack with id personal-vpn does not exist'),
+        { name: 'ValidationError' },
+      );
+    });
+
+    await expect(
+      new AwsCloudFormationAdapter(client).getStackOutputs('personal-vpn'),
+    ).rejects.toThrow(
+      'CloudFormation stack personal-vpn was not found; run make setup first',
+    );
+  });
+
   test('returns a complete caller identity', async () => {
     const client = fakeClient(() => ({
       Account: '123456789012',
@@ -539,6 +554,29 @@ describe('AWS lifecycle adapters', () => {
       input: { CommandId: 'cmd-key', InstanceId: 'i-exact' },
     });
     expect(client.commands[2]).toEqual(client.commands[1]);
+  });
+
+  test('waits for WireGuard bootstrap files with the readiness timeout', async () => {
+    const client = fakeClient((command) =>
+      command.name === 'SendCommandCommand'
+        ? { Command: { CommandId: 'cmd-bootstrap' } }
+        : { Status: 'Success', StandardOutputContent: '' },
+    );
+
+    await new AwsSsmAdapter(client).waitUntilServerReady('i-exact');
+
+    const send = client.commands[0]!;
+    expect(send.input).toMatchObject({
+      DocumentName: 'AWS-RunShellScript',
+      InstanceIds: ['i-exact'],
+      TimeoutSeconds: 600,
+    });
+    expect(send.input).not.toHaveProperty('Targets');
+    const commands = (send.input.Parameters as { commands: string[] }).commands;
+    expect(commands.join('\n')).toContain('/etc/wireguard/server.pub');
+    expect(commands.join('\n')).toContain('/etc/wireguard/wg0.conf');
+    expect(commands.join('\n')).toContain('cloud-init status --long');
+    expect(commands.join('\n')).toContain('run make teardown, then make setup');
   });
 
   test('synchronizes one peer with public data only and no broad targeting', async () => {

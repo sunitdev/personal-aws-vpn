@@ -82,6 +82,9 @@ function dependencies(overrides: Partial<SetupWorkflowDependencies> = {}) {
     waitUntilReady: async (instanceId) => {
       events.push(`ssm-ready:${instanceId}`);
     },
+    waitUntilServerReady: async (instanceId) => {
+      events.push(`server-ready:${instanceId}`);
+    },
     synchronizePeer: async (input) => {
       events.push(`sync:${input.instanceId}:${input.clientPublicKey}`);
     },
@@ -129,6 +132,7 @@ describe('setup workflow', () => {
       'outputs:personal-vpn',
       'start:i-exact',
       'ssm-ready:i-exact',
+      'server-ready:i-exact',
       `sync:i-exact:${clientPublicKey}`,
       'server-key:i-exact',
       `profile:198.51.100.22:${serverPublicKey}`,
@@ -145,7 +149,7 @@ describe('setup workflow', () => {
       {
         args: [
           'deploy',
-          'personal-vpn',
+          'PersonalAwsVpn',
           '--app',
           'node --import tsx bin/app.ts',
           '--require-approval',
@@ -206,6 +210,7 @@ describe('setup workflow', () => {
       'peer synchronization failed',
     );
     expect(warnings).toEqual([
+      'Waiting for WireGuard bootstrap on i-exact',
       'Unable to stop i-exact after setup failure: stop failed',
     ]);
   });
@@ -330,6 +335,7 @@ describe('start and profile workflows', () => {
       'outputs:personal-vpn',
       'start:i-exact',
       'ssm-ready:i-exact',
+      'server-ready:i-exact',
     ]);
   });
 
@@ -345,6 +351,7 @@ describe('start and profile workflows', () => {
       'outputs:personal-vpn',
       'describe:i-exact',
       'ssm-ready:i-exact',
+      'server-ready:i-exact',
       'server-key:i-exact',
       `profile:198.51.100.22:${serverPublicKey}`,
     ]);
@@ -438,13 +445,13 @@ describe('stop, teardown, and key reset workflows', () => {
       'disconnect:/repo/.state/wg0.conf',
       'outputs:personal-vpn',
       'stop:i-exact',
-      'cdk:destroy:personal-vpn',
+      'cdk:destroy:PersonalAwsVpn',
     ]);
     expect(cdkCalls).toEqual([
       {
         args: [
           'destroy',
-          'personal-vpn',
+          'PersonalAwsVpn',
           '--app',
           'node --import tsx bin/app.ts',
           '--force',
@@ -493,6 +500,7 @@ describe('stop, teardown, and key reset workflows', () => {
         getStackOutputs: deps.getStackOutputs,
         startAndWait: deps.startAndWait,
         waitUntilReady: deps.waitUntilReady,
+        waitUntilServerReady: deps.waitUntilServerReady,
         synchronizePeer: async (input) => {
           resetEvents.push(`sync:${input.clientPublicKey}`);
         },
@@ -516,6 +524,7 @@ describe('stop, teardown, and key reset workflows', () => {
       'outputs:personal-vpn',
       'start:i-exact',
       'ssm-ready:i-exact',
+      'server-ready:i-exact',
       'server-key:i-exact',
       `profile:198.51.100.22:${serverPublicKey}`,
     ]);
@@ -543,6 +552,7 @@ describe('stop, teardown, and key reset workflows', () => {
         getStackOutputs: deps.getStackOutputs,
         startAndWait: deps.startAndWait,
         waitUntilReady: deps.waitUntilReady,
+        waitUntilServerReady: deps.waitUntilServerReady,
         synchronizePeer: async () => {
           throw new Error('sync failed');
         },
@@ -556,6 +566,7 @@ describe('stop, teardown, and key reset workflows', () => {
       'outputs:personal-vpn',
       'start:i-exact',
       'ssm-ready:i-exact',
+      'server-ready:i-exact',
     ]);
   });
 
@@ -589,6 +600,7 @@ describe('stop, teardown, and key reset workflows', () => {
           publicIpv4: '198.51.100.22',
         }),
         waitUntilReady: async () => undefined,
+        waitUntilServerReady: async () => undefined,
         synchronizePeer: async (input) => {
           syncs.push(input.clientPublicKey);
         },
@@ -607,6 +619,6 @@ describe('stop, teardown, and key reset workflows', () => {
       clientPublicKey,
     ]);
     expect(promotions).toEqual(['generation-2', 'generation-1']);
-    expect(warnings).toEqual([]);
+    expect(warnings).toEqual(['Waiting for WireGuard bootstrap on i-exact']);
   });
 });

@@ -206,6 +206,8 @@ describe('MacLocalSystemAdapter', () => {
         args: [
           '-n',
           '--',
+          '/usr/bin/env',
+          'PATH=/opt/homebrew/bin:/usr/local/bin:/opt/local/bin:/usr/bin:/bin',
           '/opt/homebrew/bin/wg-quick',
           'up',
           '/repo/.state/wg0.conf',
@@ -274,6 +276,8 @@ describe('MacLocalSystemAdapter', () => {
         args: [
           '-n',
           '--',
+          '/usr/bin/env',
+          'PATH=/opt/homebrew/bin:/usr/local/bin:/opt/local/bin:/usr/bin:/bin',
           '/opt/homebrew/bin/wg-quick',
           'down',
           '/repo/.state/wg0.conf',

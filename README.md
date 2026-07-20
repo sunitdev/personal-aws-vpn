@@ -8,6 +8,7 @@ The Mac receives a full IPv4 tunnel. IPv6 is captured by the WireGuard profile a
 
 - macOS with administrator access for `sudo wg-quick`.
 - Node.js 22 and pnpm 11.9.0.
+- AWS CLI.
 - WireGuard tools (`wg` and `wg-quick`), for example from Homebrew's `wireguard-tools` package.
 - AWS CLI credentials for the target account and commercial region. China and GovCloud regions are not supported.
 - AWS CDK bootstrap resources in the target account/region, or permission for `make setup` to create them.
@@ -16,13 +17,71 @@ The AWS identity needs `sts:GetCallerIdentity`, EC2 describe/start/stop access, 
 
 `make setup` prints the resolved account, caller ARN, region, and stack name before deployment. Review those values and the CDK security-change approval carefully. The stack creates an EC2 role with the AWS-managed `AmazonSSMManagedInstanceCore` policy.
 
-## Configure
+## Quick Start: First-Time Setup
+
+1. Install the Mac prerequisites. Homebrew is one option:
+
+   ```sh
+   brew install node pnpm awscli wireguard-tools
+   ```
+
+   Any installation method is fine as long as `node`, `pnpm`, `aws`, `wg`, and `wg-quick` are on `PATH`. Confirm Node.js is version 22 and pnpm is version 11:
+
+   ```sh
+   node --version
+   pnpm --version
+   ```
+
+2. Configure AWS credentials for the account and region where the VPN should live:
+
+   ```sh
+   aws configure
+   aws sts get-caller-identity
+   ```
+
+   If you use a named profile, configure that profile instead and use the same name for `AWS_PROFILE` in `.env`:
+
+   ```sh
+   aws configure --profile my-vpn-profile
+   aws sts get-caller-identity --profile my-vpn-profile
+   ```
+
+3. Create a local environment file:
 
 ```sh
 cp .env.example .env
 ```
 
-Set `AWS_REGION` in `.env`; all other values have defaults. Keep `.env` private.
+4. Edit `.env` and set at least `AWS_REGION` to a fixed commercial AWS region, for example:
+
+   ```sh
+   AWS_REGION=us-east-1
+   ```
+
+   If you use a named AWS profile, also set `AWS_PROFILE`:
+
+   ```sh
+   AWS_PROFILE=my-vpn-profile
+   ```
+
+   All other values have defaults. Keep `.env` private.
+
+5. Install the locked dependencies and run the offline checks:
+
+   ```sh
+   make init
+   make check
+   ```
+
+6. Deploy and prepare the VPN:
+
+   ```sh
+   make setup
+   ```
+
+   Review the printed AWS account, caller ARN, region, and stack name before approving any CDK security changes. `make setup` bootstraps CDK if needed, deploys the CloudFormation stack, starts the EC2 instance long enough to configure WireGuard through SSM, writes the Mac profile to `.state/wg0.conf`, and then stops the EC2 instance.
+
+## Configuration Reference
 
 | Variable                           | Default                         | Purpose                                                                                                    |
 | ---------------------------------- | ------------------------------- | ---------------------------------------------------------------------------------------------------------- |
@@ -47,29 +106,51 @@ Set `AWS_REGION` in `.env`; all other values have defaults. Keep `.env` private.
 
 The three probe settings are lifecycle verification inputs and must remain HTTPS URLs where applicable. Use endpoints you trust: requests disclose the VPN's public IP and normal HTTP metadata to their operators.
 
-## Use
+## Use the VPN on Mac
 
-Install the locked dependencies and run local checks:
-
-```sh
-make init
-make check
-```
-
-Lifecycle commands are state-aware and target the exact stack outputs and instance ID, not tag searches:
+Start the VPN:
 
 ```sh
-make setup       # bootstrap/deploy, configure the peer, write a profile, then stop EC2
-make up          # start EC2, refresh the profile, connect, and verify
-make status      # report stack, instance, SSM, profile, tunnel, and handshake state
-make down        # disconnect locally, then stop EC2
+make up
 ```
 
-`make up` performs `start -> profile -> connect -> verify`. Verification requires a recent WireGuard handshake, working DNS, IPv4 egress matching the instance's current public IP, and a failed IPv6-only request. If verification fails, the Mac is disconnected but EC2 remains running for diagnosis.
+`make up` starts the EC2 instance, waits for SSM, refreshes `.state/wg0.conf` with the instance's current public IPv4 address, connects WireGuard on the Mac, and verifies the tunnel. Verification requires a recent WireGuard handshake, working DNS, IPv4 egress matching the instance's current public IP, and a failed IPv6-only request. If verification fails, the Mac is disconnected but EC2 remains running for diagnosis.
 
-`make down` performs `disconnect -> stop` and is safe to repeat. Lower-level commands are available for recovery: `make start`, `make profile`, `make connect`, `make verify`, `make disconnect`, and `make stop`. `make reset-keys` transactionally rotates the client key and restores the previous working pair if rotation fails.
+Check the current state:
+
+```sh
+make status
+```
+
+`make status` reports the configured stack, exact EC2 instance, instance state, SSM availability, local profile state, tunnel connection state, and latest handshake age when available.
+
+Stop using the VPN for now:
+
+```sh
+make down
+```
+
+`make down` disconnects WireGuard locally, then stops the EC2 instance. It is safe to repeat.
+
+Lower-level commands are available for recovery: `make start`, `make profile`, `make connect`, `make verify`, `make disconnect`, and `make stop`. `make reset-keys` transactionally rotates the client key and restores the previous working pair if rotation fails.
 
 The generated private key and `wg0.conf` remain under `.state/` with restrictive permissions. Private keys are never passed through CloudFormation or SSM. Do not publish, back up to an untrusted service, or paste `.state` contents into an issue.
+
+## Temporarily Stop and Restart
+
+To temporarily stop the VPN and avoid EC2 compute charges:
+
+```sh
+make down
+```
+
+To restart the VPN later:
+
+```sh
+make up
+```
+
+A stopped EC2 instance avoids compute cost, but persistent AWS resources can still cost money while the stack exists, including the encrypted gp3 root volume, public IPv4-related charges, CDK bootstrap storage, and any other account activity. Use complete teardown when you want to remove the VPN stack's persistent resources.
 
 ### Exit codes
 
@@ -77,19 +158,35 @@ The generated private key and `wg0.conf` remain under `.state/` with restrictive
 - `1`: operational or tunnel-verification failure.
 - `2`: invalid usage, invalid configuration, or failed/cancelled confirmation.
 
-## Teardown
+## Complete Teardown
+
+If the VPN is connected, disconnect it and stop EC2 first:
+
+```sh
+make down
+```
+
+Destroy the VPN stack:
 
 ```sh
 make teardown
 ```
 
-Teardown requires entering the exact configured stack name. For noninteractive use, pass the exact value directly to the CLI; with the default configuration:
+When prompted, type the exact configured stack name. With the default configuration, type:
+
+```text
+personal-vpn
+```
+
+For noninteractive use, pass the exact value directly to the CLI; with the default configuration:
 
 ```sh
 node --import tsx src/cli.ts teardown --confirm personal-vpn
 ```
 
-The command disconnects and stops the exact VPN instance, then destroys only the configured VPN stack. It refuses to target `CDKToolkit`. It preserves `.env`, `.state`, local keys/profiles, and the account's CDK bootstrap stack. Deleting local state is a separate, manual decision.
+The command disconnects and stops the exact VPN instance, then destroys only the configured VPN stack. It refuses to target `CDKToolkit` and preserves the account's CDK bootstrap stack.
+
+Teardown also preserves local files, including `.env`, `.state`, local keys, and WireGuard profiles. After you confirm the CloudFormation stack is deleted, you may manually delete `.state/` and `.env` if you want to remove the local VPN keys and configuration from the Mac.
 
 ## Cost and budget caveats
 
