@@ -791,10 +791,7 @@ END {
         DocumentName: 'AWS-RunShellScript',
         InstanceIds: [instanceId],
         Parameters: { commands },
-        TimeoutSeconds: Math.max(
-          30,
-          Math.ceil(policy.timeoutMs / 1_000),
-        ),
+        TimeoutSeconds: Math.max(30, Math.ceil(policy.timeoutMs / 1_000)),
       }),
       this.clock,
       deadline,
