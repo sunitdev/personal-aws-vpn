@@ -85,6 +85,11 @@ function dependencies(overrides: Partial<SetupWorkflowDependencies> = {}) {
     waitUntilServerReady: async (instanceId) => {
       events.push(`server-ready:${instanceId}`);
     },
+    bootstrapServer: async (input) => {
+      events.push(
+        `bootstrap-server:${input.instanceId}:${input.clientPublicKey}`,
+      );
+    },
     synchronizePeer: async (input) => {
       events.push(`sync:${input.instanceId}:${input.clientPublicKey}`);
     },
@@ -179,6 +184,45 @@ describe('setup workflow', () => {
     expect(events.filter((event) => event === 'cdk:deploy')).toHaveLength(1);
     expect(events).toContain(`sync:i-exact:${clientPublicKey}`);
     expect(events.at(-1)).toBe('stop:i-exact');
+  });
+
+  test('repairs bootstrap once when the deployed instance is not server-ready', async () => {
+    let readinessChecks = 0;
+    const { deps, events, warnings } = dependencies({
+      waitUntilServerReady: async (instanceId) => {
+        events.push(`server-ready:${instanceId}`);
+        if (readinessChecks++ === 0) {
+          throw new Error('cloud-final failed\nfull journal follows');
+        }
+      },
+    });
+
+    const result = await setupVpn(config(), deps);
+
+    expect(result.instanceId).toBe('i-exact');
+    expect(events).toEqual([
+      'prerequisites:pnpm,wg,wg-quick',
+      'identity',
+      'offering:eu-west-1:t4g.nano',
+      'target:123456789012:arn:aws:iam::123456789012:user/test:eu-west-1:personal-vpn',
+      'keys',
+      'cdk:bootstrap',
+      'cdk:deploy',
+      'outputs:personal-vpn',
+      'start:i-exact',
+      'ssm-ready:i-exact',
+      'server-ready:i-exact',
+      `bootstrap-server:i-exact:${clientPublicKey}`,
+      'server-ready:i-exact',
+      `sync:i-exact:${clientPublicKey}`,
+      'server-key:i-exact',
+      `profile:198.51.100.22:${serverPublicKey}`,
+      'stop:i-exact',
+    ]);
+    expect(warnings).toEqual([
+      'Waiting for WireGuard bootstrap on i-exact',
+      'WireGuard bootstrap was not ready on i-exact; attempting SSM bootstrap repair: cloud-final failed',
+    ]);
   });
 
   test('best-effort stops the exact instance after a post-deploy failure', async () => {

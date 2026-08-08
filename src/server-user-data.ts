@@ -160,7 +160,25 @@ export function renderServerUserData(options: ServerUserDataOptions): string {
   return `#!/bin/bash
 set -euo pipefail
 
+bootstrap_swap=/var/tmp/personal-vpn-bootstrap.swap
+cleanup_bootstrap_swap() {
+  if swapon --show=NAME --noheadings | grep -Fqx "$bootstrap_swap"; then
+    swapoff "$bootstrap_swap" 2>/dev/null || return 0
+  fi
+  rm -f -- "$bootstrap_swap"
+}
+trap cleanup_bootstrap_swap EXIT
+if ! swapon --show=NAME --noheadings | grep -Fqx "$bootstrap_swap"; then
+  rm -f -- "$bootstrap_swap"
+  fallocate -l 1G "$bootstrap_swap"
+  chmod 0600 "$bootstrap_swap"
+  mkswap "$bootstrap_swap"
+  swapon "$bootstrap_swap"
+fi
+
 dnf install -y wireguard-tools iptables-nft
+cleanup_bootstrap_swap
+trap - EXIT
 systemctl enable --now amazon-ssm-agent
 
 cat > /etc/sysctl.d/99-wireguard.conf <<'SYSCTL'

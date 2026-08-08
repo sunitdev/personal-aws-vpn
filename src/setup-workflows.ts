@@ -4,6 +4,7 @@ import { CDK_STACK_ID } from './cdk-stack.js';
 import type { VpnConfig } from './config.js';
 import type {
   AwsCallerIdentity as LifecycleCallerIdentity,
+  BootstrapServerInput,
   Ec2InstanceDetails,
   SynchronizePeerInput,
   VpnStackOutputs,
@@ -39,6 +40,7 @@ export interface SetupWorkflowDependencies {
   stopAndWait(instanceId: string): Promise<Ec2InstanceDetails>;
   waitUntilReady(instanceId: string): Promise<void>;
   waitUntilServerReady(instanceId: string): Promise<void>;
+  bootstrapServer(input: BootstrapServerInput): Promise<void>;
   synchronizePeer(input: SynchronizePeerInput): Promise<void>;
   getServerPublicKey(instanceId: string): Promise<string>;
   writeProfile(input: WriteProfileInput): Promise<{ path: string }>;
@@ -130,6 +132,29 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'unknown error';
 }
 
+function firstErrorLine(error: unknown): string {
+  return errorMessage(error).split('\n', 1)[0] ?? 'unknown error';
+}
+
+function serverBootstrapInput(
+  config: VpnConfig,
+  instanceId: string,
+  clientPublicKey: string,
+): BootstrapServerInput {
+  return {
+    clientIpv4: config.clientIpv4,
+    clientIpv6: config.clientIpv6,
+    clientPublicKey,
+    instanceId,
+    serverIpv4: config.serverIpv4,
+    serverIpv6: config.serverIpv6,
+    vpnIpv4Cidr: config.vpnIpv4Cidr,
+    vpnIpv6Cidr: config.vpnIpv6Cidr,
+    wireguardMtu: config.wireguardMtu,
+    wireguardPort: config.wireguardPort,
+  };
+}
+
 function requireMatchingWireGuardPort(
   config: VpnConfig,
   outputs: VpnStackOutputs,
@@ -185,7 +210,17 @@ export async function setupVpn(
     const publicIpv4 = requireRunningPublicIpv4(running, 'setup');
     await dependencies.waitUntilReady(instanceId);
     dependencies.warn(`Waiting for WireGuard bootstrap on ${instanceId}`);
-    await dependencies.waitUntilServerReady(instanceId);
+    try {
+      await dependencies.waitUntilServerReady(instanceId);
+    } catch (error) {
+      dependencies.warn(
+        `WireGuard bootstrap was not ready on ${instanceId}; attempting SSM bootstrap repair: ${firstErrorLine(error)}`,
+      );
+      await dependencies.bootstrapServer(
+        serverBootstrapInput(config, instanceId, clientKeys.publicKey),
+      );
+      await dependencies.waitUntilServerReady(instanceId);
+    }
     await dependencies.synchronizePeer({
       instanceId,
       clientPublicKey: clientKeys.publicKey,

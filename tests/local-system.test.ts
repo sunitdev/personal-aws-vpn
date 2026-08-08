@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
 
 import {
@@ -128,12 +129,17 @@ describe('MacLocalSystemAdapter', () => {
       env: { AWS_REGION: 'eu-west-1' },
     });
 
+    const outputDirectory = runner.calls[0]?.args[3];
+    expect(outputDirectory).toEqual(expect.stringContaining('personal-aws-vpn-cdk-'));
+    expect(existsSync(String(outputDirectory))).toBe(false);
     expect(runner.calls).toEqual([
       {
         command: '/opt/homebrew/bin/pnpm',
         args: [
           'exec',
           'cdk',
+          '--output',
+          outputDirectory,
           'deploy',
           'personal-vpn',
           '--require-approval',

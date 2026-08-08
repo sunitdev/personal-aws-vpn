@@ -191,6 +191,7 @@ export function createLifecycleOperations(
     stopAndWait: ec2.stopAndWait.bind(ec2),
     waitUntilReady: ssm.waitUntilReady.bind(ssm),
     waitUntilServerReady: ssm.waitUntilServerReady.bind(ssm),
+    bootstrapServer: ssm.bootstrapServer.bind(ssm),
     synchronizePeer: ssm.synchronizePeer.bind(ssm),
     getServerPublicKey: ssm.getServerPublicKey.bind(ssm),
     writeProfile,

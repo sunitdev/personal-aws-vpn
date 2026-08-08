@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
-import { lstat } from 'node:fs/promises';
-import { basename, dirname, isAbsolute } from 'node:path';
+import { lstat, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 
 import type {
   ProfileInspection,
@@ -223,16 +224,23 @@ export class MacLocalSystemAdapter {
     env: NodeJS.ProcessEnv;
   }): Promise<void> {
     this.ensureDarwin();
-    const result = await this.runner.run({
-      command: await this.resolveExecutable('pnpm'),
-      args: ['exec', 'cdk', ...input.args],
-      env: input.env,
-      interactive: true,
-      inheritOutput: true,
-      timeoutMs: cdkTimeoutMilliseconds,
-    });
-    if (result.exitCode !== 0) {
-      throw new Error('AWS CDK command failed');
+    const outputDirectory = await mkdtemp(
+      join(tmpdir(), 'personal-aws-vpn-cdk-'),
+    );
+    try {
+      const result = await this.runner.run({
+        command: await this.resolveExecutable('pnpm'),
+        args: ['exec', 'cdk', '--output', outputDirectory, ...input.args],
+        env: input.env,
+        interactive: true,
+        inheritOutput: true,
+        timeoutMs: cdkTimeoutMilliseconds,
+      });
+      if (result.exitCode !== 0) {
+        throw new Error('AWS CDK command failed');
+      }
+    } finally {
+      await rm(outputDirectory, { force: true, recursive: true });
     }
   }
 

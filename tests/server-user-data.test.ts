@@ -32,6 +32,23 @@ describe('renderServerUserData', () => {
     });
 
     expect(script).toMatch(/^#!\/bin\/bash\nset -euo pipefail\n/);
+    expect(script).toContain(
+      'bootstrap_swap=/var/tmp/personal-vpn-bootstrap.swap',
+    );
+    expect(script).toContain('fallocate -l 1G "$bootstrap_swap"');
+    expect(script).toContain('chmod 0600 "$bootstrap_swap"');
+    expect(script).toContain('mkswap "$bootstrap_swap"');
+    expect(script).toContain('swapon "$bootstrap_swap"');
+    expect(script).toContain('swapoff "$bootstrap_swap"');
+    expect(script).toContain(
+      'swapoff "$bootstrap_swap" 2>/dev/null || return 0',
+    );
+    expect(script.indexOf('swapon "$bootstrap_swap"')).toBeLessThan(
+      script.indexOf('dnf install -y wireguard-tools iptables-nft'),
+    );
+    expect(script.indexOf('cleanup_bootstrap_swap\n')).toBeGreaterThan(
+      script.indexOf('dnf install -y wireguard-tools iptables-nft'),
+    );
     expect(script).toContain('dnf install -y wireguard-tools iptables-nft');
     expect(script).toContain('systemctl enable --now amazon-ssm-agent');
     expect(script).toContain('systemctl enable wg-quick@wg0');

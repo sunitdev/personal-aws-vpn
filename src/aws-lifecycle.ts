@@ -13,6 +13,11 @@ import {
 import { GetCallerIdentityCommand } from '@aws-sdk/client-sts';
 import { isIP } from 'node:net';
 
+import {
+  renderServerUserData,
+  type ServerUserDataOptions,
+} from './server-user-data.js';
+
 export interface AwsCommandClient {
   send(
     command: object,
@@ -587,6 +592,10 @@ export interface SynchronizePeerInput {
   clientIpv6: string;
 }
 
+export interface BootstrapServerInput extends ServerUserDataOptions {
+  instanceId: string;
+}
+
 export class AwsSsmAdapter {
   public constructor(
     private readonly client: AwsCommandClient,
@@ -677,6 +686,23 @@ export class AwsSsmAdapter {
     return key;
   }
 
+  public async bootstrapServer(input: BootstrapServerInput): Promise<void> {
+    validateNonEmpty('instanceId', input.instanceId);
+    const script = renderServerUserData(input);
+    await this.runShellCommand(
+      input.instanceId,
+      [
+        'set -eu',
+        'bootstrap_script=$(mktemp /tmp/personal-vpn-bootstrap.XXXXXX)',
+        'trap \'rm -f -- "$bootstrap_script"\' EXIT',
+        `cat > "$bootstrap_script" <<'PERSONAL_VPN_BOOTSTRAP'\n${script}\nPERSONAL_VPN_BOOTSTRAP`,
+        'chmod 0700 "$bootstrap_script"',
+        '/bin/bash "$bootstrap_script"',
+      ],
+      this.readinessPolicy,
+    );
+  }
+
   public async waitUntilServerReady(instanceId: string): Promise<void> {
     validateNonEmpty('instanceId', instanceId);
     const timeoutSeconds = Math.max(
@@ -691,6 +717,12 @@ export class AwsSsmAdapter {
         'while [ "$SECONDS" -lt "$deadline" ]; do',
         '  if [ -s /etc/wireguard/server.pub ] && [ -s /etc/wireguard/wg0.conf ]; then',
         '    exit 0',
+        '  fi',
+        '  if systemctl is-failed --quiet cloud-final.service; then',
+        '    echo "WireGuard bootstrap failed in cloud-final.service" >&2',
+        '    systemctl status cloud-final.service --no-pager >&2 || true',
+        '    journalctl -u cloud-final.service -n 50 --no-pager >&2 || true',
+        '    exit 1',
         '  fi',
         '  if command -v cloud-init >/dev/null 2>&1; then',
         '    cloud_status="$(cloud-init status 2>/dev/null || true)"',

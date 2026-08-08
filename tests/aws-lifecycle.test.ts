@@ -575,8 +575,56 @@ describe('AWS lifecycle adapters', () => {
     const commands = (send.input.Parameters as { commands: string[] }).commands;
     expect(commands.join('\n')).toContain('/etc/wireguard/server.pub');
     expect(commands.join('\n')).toContain('/etc/wireguard/wg0.conf');
+    expect(commands.join('\n')).toContain(
+      'systemctl is-failed --quiet cloud-final.service',
+    );
+    expect(commands.join('\n')).toContain(
+      'journalctl -u cloud-final.service -n 50 --no-pager',
+    );
     expect(commands.join('\n')).toContain('cloud-init status --long');
     expect(commands.join('\n')).toContain('run make teardown, then make setup');
+  });
+
+  test('repairs bootstrap through SSM with public server config only', async () => {
+    const privateSentinel = 'NEVER-SEND-PRIVATE-KEY';
+    const client = fakeClient((command) =>
+      command.name === 'SendCommandCommand'
+        ? { Command: { CommandId: 'cmd-repair' } }
+        : { Status: 'Success', StandardOutputContent: '' },
+    );
+
+    const inputWithUnrelatedSecret = {
+      instanceId: 'i-exact',
+      wireguardPort: 51820,
+      wireguardMtu: 1420,
+      vpnIpv4Cidr: '10.0.0.0/24',
+      vpnIpv6Cidr: 'fd00::/64',
+      serverIpv4: '10.0.0.1',
+      serverIpv6: 'fd00::1',
+      clientIpv4: '10.0.0.2',
+      clientIpv6: 'fd00::2',
+      clientPublicKey,
+      clientPrivateKey: privateSentinel,
+    };
+    await new AwsSsmAdapter(client).bootstrapServer(inputWithUnrelatedSecret);
+
+    const serialized = JSON.stringify(client.commands);
+    expect(serialized).toContain(clientPublicKey);
+    expect(serialized).not.toContain(privateSentinel);
+    const send = client.commands[0]!;
+    expect(send.input).toMatchObject({
+      DocumentName: 'AWS-RunShellScript',
+      InstanceIds: ['i-exact'],
+      TimeoutSeconds: 600,
+    });
+    expect(send.input).not.toHaveProperty('Targets');
+    const commands = (send.input.Parameters as { commands: string[] }).commands;
+    expect(commands.join('\n')).toContain('/bin/bash "$bootstrap_script"');
+    expect(commands.join('\n')).toContain('fallocate -l 1G "$bootstrap_swap"');
+    expect(commands.join('\n')).toContain(
+      'dnf install -y wireguard-tools iptables-nft',
+    );
+    expect(commands.join('\n')).toContain(`PublicKey = ${clientPublicKey}`);
   });
 
   test('synchronizes one peer with public data only and no broad targeting', async () => {
